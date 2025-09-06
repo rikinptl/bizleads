@@ -411,6 +411,77 @@ def click_all_button(sb):
         print(f"⚠️ All button error: {e}")
         return False
 
+def extract_business_info(type_revenue_text):
+    """Extract business information from type_revenue_established field"""
+    if not type_revenue_text or pd.isna(type_revenue_text):
+        return {
+            'business_type': '',
+            'revenue_range': '',
+            'established_year': '',
+            'company_size': ''
+        }
+    
+    text = str(type_revenue_text)
+    
+    # Extract business type
+    business_type = ''
+    if 'Manufacturer' in text:
+        business_type = 'Manufacturer'
+    elif 'Distributor' in text:
+        business_type = 'Distributor'
+    elif 'Service Company' in text:
+        business_type = 'Service Company'
+    elif 'Custom Manufacturer' in text:
+        business_type = 'Custom Manufacturer'
+    
+    # Extract revenue range
+    revenue_range = ''
+    if '$250 Mil. and over' in text:
+        revenue_range = '$250M+'
+    elif '$100 - 249.9 Mil' in text:
+        revenue_range = '$100-249.9M'
+    elif '$50 - 99.9 Mil' in text:
+        revenue_range = '$50-99.9M'
+    elif '$25 - 49.9 Mil' in text:
+        revenue_range = '$25-49.9M'
+    elif '$10 - 24.9 Mil' in text:
+        revenue_range = '$10-24.9M'
+    elif '$5 - 9.9 Mil' in text:
+        revenue_range = '$5-9.9M'
+    elif '$1 - 4.9 Mil' in text:
+        revenue_range = '$1-4.9M'
+    elif 'Under $1 Mil' in text:
+        revenue_range = 'Under $1M'
+    elif 'N/A Revenue' in text:
+        revenue_range = 'N/A'
+    
+    # Extract established year
+    established_year = ''
+    import re
+    year_match = re.search(r'Est\.\s*(\d{4})', text)
+    if year_match:
+        established_year = year_match.group(1)
+    
+    # Determine company size
+    company_size = ''
+    if revenue_range == '$250M+' or revenue_range == '$100-249.9M':
+        company_size = 'Large'
+    elif revenue_range == '$50-99.9M' or revenue_range == '$25-49.9M':
+        company_size = 'Medium-Large'
+    elif revenue_range == '$10-24.9M' or revenue_range == '$5-9.9M':
+        company_size = 'Medium'
+    elif revenue_range == '$1-4.9M' or revenue_range == 'Under $1M':
+        company_size = 'Small'
+    elif revenue_range == 'N/A':
+        company_size = 'Unknown'
+    
+    return {
+        'business_type': business_type,
+        'revenue_range': revenue_range,
+        'established_year': established_year,
+        'company_size': company_size
+    }
+
 def extract_company_info(sb, product_name):
     """Extract company information from current page"""
     try:
@@ -439,9 +510,13 @@ def extract_company_info(sb, product_name):
                     'product': product_name,
                     'company_name': '',
                     'location': '',
-                    'type_revenue_established': '',
+                    'business_type': '',
+                    'revenue_range': '',
+                    'established_year': '',
+                    'company_size': '',
                     'website': '',
-                    'bio': ''
+                    'bio': '',
+                    'type_revenue_established': ''  # Keep original for reference
                 }
                 
                 # Extract company name - use the correct selector
@@ -454,12 +529,92 @@ def extract_company_info(sb, product_name):
                 except:
                     pass
                 
+                # Extract location - look for location icon and text below company name
+                try:
+                    # Method 1: Look for location icon with l-icon name="location-dot" and get following text
+                    location_icons = container.find_elements('xpath', ".//l-icon[@name='location-dot']")
+                    for icon in location_icons:
+                        try:
+                            # Get the parent element that contains both icon and text
+                            parent_element = icon.find_element('xpath', "..")
+                            parent_text = parent_element.text.strip()
+                            
+                            # Split by newlines and find the location text
+                            lines = parent_text.split('\n')
+                            for j, line in enumerate(lines):
+                                line = line.strip()
+                                # Skip empty lines and company name
+                                if line and line != company_data['company_name']:
+                                    # This is likely the location
+                                    company_data['location'] = line
+                                    print(f"    📍 Found location (method 1): {company_data['location']}")
+                                    break
+                            if company_data['location']:
+                                break
+                        except:
+                            continue
+                    
+                    # Method 2: Look for location elements that follow the location icon
+                    if not company_data['location']:
+                        location_elements = container.find_elements('xpath', ".//l-icon[@name='location-dot']/following-sibling::*")
+                        for loc_elem in location_elements:
+                            if loc_elem.text.strip():
+                                company_data['location'] = loc_elem.text.strip()
+                                print(f"    📍 Found location (method 2): {company_data['location']}")
+                                break
+                    
+                    # Method 3: Look for location in the same container as the icon
+                    if not company_data['location']:
+                        # Find all text elements that might contain location
+                        all_text_elements = container.find_elements('xpath', ".//*[text()]")
+                        for elem in all_text_elements:
+                            text = elem.text.strip()
+                            if (text and 
+                                text != company_data['company_name'] and
+                                len(text) > 0 and
+                                len(text) < 100 and  # Locations are usually short
+                                (',' in text or 
+                                 any(word in text.lower() for word in ['inc', 'llc', 'corp', 'ltd', 'usa', 'us', 'ca', 'ny', 'tx', 'fl', 'pa', 'il', 'oh', 'mi', 'ga', 'nc', 'va', 'wa', 'or', 'az', 'co', 'ut', 'nv', 'id', 'mt', 'wy', 'nd', 'sd', 'ne', 'ks', 'ok', 'ar', 'la', 'ms', 'al', 'tn', 'ky', 'in', 'wi', 'mn', 'ia', 'mo', 'ct', 'ri', 'nh', 'vt', 'me', 'ak', 'hi']) or
+                                 len(text.split()) <= 4)):  # Short text is often location
+                                company_data['location'] = text
+                                print(f"    📍 Found location (method 3): {company_data['location']}")
+                                break
+                    
+                    # Method 4: Look for common location patterns in the container text
+                    if not company_data['location']:
+                        container_text = container.text
+                        lines = container_text.split('\n')
+                        for line in lines:
+                            line = line.strip()
+                            # Look for location patterns (city, state, country, etc.)
+                            if (line and 
+                                line != company_data['company_name'] and
+                                len(line) > 0 and
+                                len(line) < 100 and
+                                (',' in line or 
+                                 any(word in line.lower() for word in ['inc', 'llc', 'corp', 'ltd', 'usa', 'us', 'ca', 'ny', 'tx', 'fl', 'pa', 'il', 'oh', 'mi', 'ga', 'nc', 'va', 'wa', 'or', 'az', 'co', 'ut', 'nv', 'id', 'mt', 'wy', 'nd', 'sd', 'ne', 'ks', 'ok', 'ar', 'la', 'ms', 'al', 'tn', 'ky', 'in', 'wi', 'mn', 'ia', 'mo', 'ct', 'ri', 'nh', 'vt', 'me', 'ak', 'hi']) or
+                                 len(line.split()) <= 4)):  # Short lines are often locations
+                                company_data['location'] = line
+                                print(f"    📍 Found location (method 4): {company_data['location']}")
+                                break
+                
+                except Exception as e:
+                    print(f"    ⚠️ Location extraction error: {e}")
+                    pass
+                
                 # Extract type/revenue/established - get from the corresponding index in all_type_elements
                 if i < len(all_type_elements):
                     try:
                         type_text = all_type_elements[i].text.strip()
                         if type_text:
                             company_data['type_revenue_established'] = type_text
+                            
+                            # Extract organized business information
+                            business_info = extract_business_info(type_text)
+                            company_data['business_type'] = business_info['business_type']
+                            company_data['revenue_range'] = business_info['revenue_range']
+                            company_data['established_year'] = business_info['established_year']
+                            company_data['company_size'] = business_info['company_size']
                     except:
                         pass
                 
@@ -570,12 +725,20 @@ def extract_company_info(sb, product_name):
                 if company_data['company_name']:
                     companies.append(company_data)
                     print(f"  ✅ Extracted: {company_data['company_name']}")
-                    if company_data['type_revenue_established']:
-                        print(f"    Type: {company_data['type_revenue_established'][:100]}...")
-                    if company_data['bio']:
-                        print(f"    Bio: {company_data['bio'][:100]}...")
+                    if company_data['location']:
+                        print(f"    📍 Location: {company_data['location']}")
+                    if company_data['business_type']:
+                        print(f"    🏭 Business Type: {company_data['business_type']}")
+                    if company_data['revenue_range']:
+                        print(f"    💰 Revenue: {company_data['revenue_range']}")
+                    if company_data['established_year']:
+                        print(f"    📅 Established: {company_data['established_year']}")
+                    if company_data['company_size']:
+                        print(f"    📊 Size: {company_data['company_size']}")
                     if company_data['website']:
-                        print(f"    Website: {company_data['website']}")
+                        print(f"    🌐 Website: {company_data['website']}")
+                    if company_data['bio']:
+                        print(f"    📝 Bio: {company_data['bio'][:100]}...")
                 
             except Exception as e:
                 print(f"  ⚠️ Error extracting company {i}: {e}")
@@ -648,44 +811,128 @@ def process_all_pages_for_product(sb, product_name):
     print(f"✅ Total companies found for {product_name}: {len(all_companies)}")
     return all_companies
 
-def load_catalog_products(catalog_file="catalog.json"):
-    """Load products from catalog.json"""
+def save_progress(products, current_index, results, progress_file="search_progress.json"):
+    """Save current progress to resume later if needed"""
     try:
-        with open(catalog_file, 'r') as f:
+        progress_data = {
+            "products": products,
+            "current_index": current_index,
+            "completed_products": products[:current_index],
+            "remaining_products": products[current_index:],
+            "results_count": len(results),
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")
+        }
+        
+        with open(progress_file, 'w', encoding='utf-8') as f:
+            json.dump(progress_data, f, indent=2)
+        
+        print(f"💾 Progress saved to {progress_file}")
+        return True
+    except Exception as e:
+        print(f"⚠️ Failed to save progress: {e}")
+        return False
+
+def clean_data_for_excel(data):
+    """Clean data to remove unwanted characters that cause issues in Excel"""
+    if isinstance(data, str):
+        # Remove black dots and other problematic characters
+        cleaned = data.replace('⚫', ' • ')  # Replace black dot with bullet
+        cleaned = cleaned.replace('•', ' • ')  # Ensure consistent bullet formatting
+        cleaned = cleaned.replace('  ', ' ')  # Remove double spaces
+        cleaned = cleaned.strip()  # Remove leading/trailing whitespace
+        return cleaned
+    return data
+
+def clean_results_for_excel(results):
+    """Clean all results data for Excel compatibility"""
+    cleaned_results = []
+    for result in results:
+        cleaned_result = {}
+        for key, value in result.items():
+            cleaned_result[key] = clean_data_for_excel(value)
+        cleaned_results.append(cleaned_result)
+    return cleaned_results
+
+def load_progress(progress_file="search_progress.json"):
+    """Load previous progress if available"""
+    try:
+        if os.path.exists(progress_file):
+            with open(progress_file, 'r', encoding='utf-8') as f:
+                progress_data = json.load(f)
+            
+            print(f"📂 Found previous progress from {progress_data.get('timestamp', 'unknown time')}")
+            print(f"  📋 {len(progress_data.get('completed_products', []))} products already completed")
+            print(f"  🔄 {len(progress_data.get('remaining_products', []))} products remaining")
+            
+            return progress_data
+    except Exception as e:
+        print(f"⚠️ Error loading progress: {e}")
+    
+    return None
+
+def load_catalog_products(catalog_file="catalog.json"):
+    """Load product names from catalog.json - simple format"""
+    try:
+        print(f"📚 Loading products from {catalog_file}...")
+        with open(catalog_file, 'r', encoding='utf-8') as f:
             catalog = json.load(f)
         
-        # Extract product names (adjust based on your JSON structure)
+        # Extract product names from simple format
         products = []
         
-        if isinstance(catalog, list):
-            # If catalog is a list of products
-            for item in catalog:
-                if isinstance(item, dict):
-                    # Look for common product name fields
-                    for key in ['name', 'product', 'title', 'product_name']:
-                        if key in item:
-                            products.append(item[key])
-                            break
-                elif isinstance(item, str):
-                    products.append(item)
-        elif isinstance(catalog, dict):
-            # If catalog is a dictionary
-            if 'products' in catalog:
-                products = catalog['products']
-            elif 'items' in catalog:
-                products = catalog['items']
-            else:
-                # Try to extract from any list-like values
-                for value in catalog.values():
-                    if isinstance(value, list):
-                        products.extend(value)
+        if isinstance(catalog, dict) and 'products' in catalog:
+            print("📋 Processing simple catalog format...")
+            products = catalog['products']
+            
+            # Ensure all items are strings
+            products = [str(product).strip() for product in products if product]
+            
+            print(f"  ✅ Loaded {len(products)} products:")
+            for i, product in enumerate(products, 1):
+                print(f"    {i}. {product}")
         
-        print(f"✅ Loaded {len(products)} products from catalog")
+        elif isinstance(catalog, list):
+            print("📋 Processing catalog as list format...")
+            products = [str(item).strip() for item in catalog if item]
+            
+            print(f"  ✅ Loaded {len(products)} products:")
+            for i, product in enumerate(products, 1):
+                print(f"    {i}. {product}")
+        
+        else:
+            print("⚠️ Unexpected catalog format")
+            products = ['ball valves', 'pumps', 'motors']
+        
+        if not products:
+            print("⚠️ No products found in catalog, using default products")
+            products = ['ball valves', 'pumps', 'motors']
+        
+        print(f"✅ Successfully loaded {len(products)} products from catalog")
         return products
         
     except FileNotFoundError:
-        print(f"❌ Catalog file {catalog_file} not found")
-        # Return sample products for testing
+        print(f"❌ Catalog file '{catalog_file}' not found")
+        print("💡 Creating sample catalog.json file...")
+        # Create a simple sample catalog file
+        sample_catalog = {
+            "products": [
+                "ball valves",
+                "pumps", 
+                "motors",
+                "bearings",
+                "conveyors"
+            ]
+        }
+        try:
+            with open(catalog_file, 'w', encoding='utf-8') as f:
+                json.dump(sample_catalog, f, indent=2)
+            print(f"✅ Created sample {catalog_file} file")
+            return load_catalog_products(catalog_file)  # Recursive call to load the new file
+        except Exception as create_error:
+            print(f"❌ Failed to create sample catalog: {create_error}")
+            return ['ball valves', 'pumps', 'motors']
+    except json.JSONDecodeError as e:
+        print(f"❌ Invalid JSON format in {catalog_file}: {e}")
         return ['ball valves', 'pumps', 'motors']
     except Exception as e:
         print(f"❌ Error loading catalog: {e}")
@@ -719,44 +966,114 @@ def main():
                 print("\n📚 Loading products from catalog...")
                 products = load_catalog_products()
                 
-                # Process each product
+                # Check for previous progress
+                progress_data = load_progress()
+                start_index = 0
+                
+                if progress_data:
+                    resume = input("🔄 Resume previous search? (y/n): ").lower().strip()
+                    if resume == 'y':
+                        products = progress_data.get('remaining_products', products)
+                        start_index = 0  # Start from beginning of remaining products
+                        print(f"🔄 Resuming search with {len(products)} remaining products")
+                    else:
+                        print("🆕 Starting fresh search")
+                
+                # Process each product one by one
                 all_results = []
+                successful_searches = 0
+                failed_searches = 0
+                
+                print(f"\n🚀 Starting to process {len(products)} products from catalog...")
+                print("=" * 60)
                 
                 for i, product in enumerate(products, 1):
-                    print(f"\n🎯 [{i}/{len(products)}] Processing product: {product}")
+                    print(f"\n🎯 [{i}/{len(products)}] Processing product: '{product}'")
+                    print("-" * 40)
                     
-                    # Search for product
-                    if search_product_on_thomasnet(sb, product):
-                        # Click All button to show all results
-                        click_all_button(sb)
-                        
-                        # Process all pages for this product
-                        companies = process_all_pages_for_product(sb, product)
-                        all_results.extend(companies)
-                        
-                        print(f"  ✅ Found {len(companies)} companies for {product}")
-                    else:
-                        print(f"  ❌ Search failed for {product}")
+                    try:
+                        # Search for product
+                        if search_product_on_thomasnet(sb, product):
+                            print(f"  ✅ Search successful for '{product}'")
+                            
+                            # Click All button to show all results
+                            if click_all_button(sb):
+                                print(f"  ✅ 'All' button clicked for '{product}'")
+                            else:
+                                print(f"  ⚠️ 'All' button not found for '{product}', continuing...")
+                            
+                            # Process all pages for this product
+                            print(f"  🔍 Extracting company information for '{product}'...")
+                            companies = process_all_pages_for_product(sb, product)
+                            
+                            if companies:
+                                all_results.extend(companies)
+                                successful_searches += 1
+                                print(f"  ✅ Found {len(companies)} companies for '{product}'")
+                                
+                                # Show sample of found companies with organized data
+                                for j, company in enumerate(companies[:3], 1):
+                                    company_name = company.get('company_name', 'Unknown')
+                                    location = company.get('location', 'No location')
+                                    business_type = company.get('business_type', 'Unknown')
+                                    revenue_range = company.get('revenue_range', 'Unknown')
+                                    website = company.get('website', 'No website')
+                                    print(f"    {j}. {company_name}")
+                                    print(f"       📍 Location: {location}")
+                                    print(f"       🏭 Type: {business_type}")
+                                    print(f"       💰 Revenue: {revenue_range}")
+                                    if website != 'No website':
+                                        print(f"       🌐 Website: {website}")
+                                if len(companies) > 3:
+                                    print(f"    ... and {len(companies) - 3} more companies")
+                            else:
+                                print(f"  ⚠️ No companies found for '{product}'")
+                        else:
+                            failed_searches += 1
+                            print(f"  ❌ Search failed for '{product}'")
                     
-                    # Wait between products
-                    time.sleep(3)
+                    except Exception as e:
+                        failed_searches += 1
+                        print(f"  ❌ Error processing '{product}': {e}")
+                    
+                    # Progress update
+                    print(f"  📊 Progress: {successful_searches} successful, {failed_searches} failed")
+                    
+                    # Save progress after each product
+                    save_progress(products, i, all_results)
+                    
+                    # Wait between products to avoid overwhelming the server
+                    if i < len(products):  # Don't wait after the last product
+                        print(f"  ⏳ Waiting 5 seconds before next product...")
+                        time.sleep(5)
                 
-                # Save results to CSV (more reliable than Excel)
+                print("\n" + "=" * 60)
+                print(f"📊 FINAL RESULTS:")
+                print(f"  ✅ Successful searches: {successful_searches}")
+                print(f"  ❌ Failed searches: {failed_searches}")
+                print(f"  📋 Total products processed: {len(products)}")
+                print(f"  🏢 Total companies found: {len(all_results)}")
+                
+                # Save results to CSV and Excel with data cleaning
                 if all_results:
-                    results_df = pd.DataFrame(all_results)
+                    # Clean the data to remove problematic characters
+                    print("🧹 Cleaning data for Excel compatibility...")
+                    cleaned_results = clean_results_for_excel(all_results)
                     
                     # Save as CSV (most reliable format)
                     csv_file = "thomasnet_product_results.csv"
+                    results_df = pd.DataFrame(cleaned_results)
                     results_df.to_csv(csv_file, index=False, encoding='utf-8')
                     print(f"\n✅ Results saved to {csv_file}")
                     print(f"📊 Total companies found: {len(all_results)}")
                     
-                    # Also try to save as Excel with better error handling
+                    # Save as Excel with cleaned data
                     try:
                         output_file = "thomasnet_product_results.xlsx"
                         # Use xlsxwriter engine which is more reliable
                         results_df.to_excel(output_file, index=False, engine='xlsxwriter')
-                        print(f"✅ Results also saved to {output_file}")
+                        print(f"✅ Results also saved to {output_file} (cleaned)")
+                        print("🧹 Removed black dots (⚫) and cleaned formatting for Excel")
                     except Exception as excel_error:
                         print(f"⚠️ Excel save failed: {excel_error}")
                         print(f"📄 CSV file is available at: {csv_file}")
